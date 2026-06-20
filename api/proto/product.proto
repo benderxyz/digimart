@@ -1,0 +1,69 @@
+syntax = "proto3";
+
+package product;
+
+option go_package = "github.com/benderrr/digimart/api/proto";
+
+service ProductService {
+  rpc GetProduct(GetProductRequest) returns (Product);
+  rpc ListProducts(ListProductsRequest) returns (ListProductsResponse);
+  rpc CreateProduct(CreateProductRequest) returns (Product);
+  rpc UpdateProduct(UpdateProductRequest) returns (Product);
+  rpc DeleteProduct(DeleteProductRequest) returns (DeleteProductResponse);
+}
+
+message Product {
+  int64 id = 1;
+  string title = 2;
+  string description = 3;
+  double price = 4;
+  string category = 5;
+  int64 author_id = 6;
+  string file_url = 7;
+  bool is_active = 8;
+  string created_at = 9;
+  string updated_at = 10;
+}
+
+message GetProductRequest {
+  int64 id = 1;
+}
+
+message ListProductsRequest {
+  int32 limit = 1;
+  int32 offset = 2;
+  string category = 3;
+  double min_price = 4;
+  double max_price = 5;
+}
+
+message ListProductsResponse {
+  repeated Product products = 1;
+  int32 total = 2;
+}
+
+message CreateProductRequest {
+  string title = 1;
+  string description = 2;
+  double price = 3;
+  string category = 4;
+  int64 author_id = 5;
+  string file_url = 6;
+}
+
+message UpdateProductRequest {
+  int64 id = 1;
+  string title = 2;
+  string description = 3;
+  double price = 4;
+  string category = 5;
+  bool is_active = 6;
+}
+
+message DeleteProductRequest {
+  int64 id = 1;
+}
+
+message DeleteProductResponse {
+  bool success = 1;
+}
