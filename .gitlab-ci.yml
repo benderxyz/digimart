@@ -1,0 +1,160 @@
+stages:
+  - lint
+  - test
+  - build
+  - docker
+  - deploy
+
+variables:
+  GO_VERSION: "1.26"
+  DOCKER_IMAGE: "registry.gitlab.com/${CI_PROJECT_PATH}"
+  DOCKER_TAG: "${CI_COMMIT_SHORT_SHA}"
+
+# Кэширование Go модулей
+.go_cache: &go_cache
+  cache:
+    key: "${CI_COMMIT_REF_SLUG}-go"
+    paths:
+      - .go/pkg/mod/
+      - .cache/go-build/
+    policy: pull-push
+
+# Линтинг кода
+lint:
+  stage: lint
+  image: golang:${GO_VERSION}-alpine
+  <<: *go_cache
+  variables:
+    GOPATH: "${CI_PROJECT_DIR}/.go"
+  before_script:
+    - apk add --no-cache git
+    - go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest
+  script:
+    - golangci-lint run --timeout=5m
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == "main"'
+
+# Unit тесты
+test:unit:
+  stage: test
+  image: golang:${GO_VERSION}-alpine
+  <<: *go_cache
+  variables:
+    GOPATH: "${CI_PROJECT_DIR}/.go"
+  before_script:
+    - apk add --no-cache git
+  script:
+    - go test -race -coverprofile=coverage.out -covermode=atomic ./...
+    - go tool cover -func=coverage.out
+  coverage: '/total:\s+\(statements\)\s+(\d+.\d+)%/'
+  artifacts:
+    reports:
+      coverage_report:
+        coverage_format: cobertura
+        path: coverage.out
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == "main"'
+
+# Интеграционные тесты
+test:integration:
+  stage: test
+  image: golang:${GO_VERSION}-alpine
+  <<: *go_cache
+  variables:
+    GOPATH: "${CI_PROJECT_DIR}/.go"
+    POSTGRES_HOST: postgres
+    POSTGRES_PORT: "5432"
+    POSTGRES_USER: test
+    POSTGRES_PASSWORD: test
+    POSTGRES_DB: test
+    REDIS_HOST: redis
+    REDIS_PORT: "6379"
+  services:
+    - name: postgres:15-alpine
+      alias: postgres
+      variables:
+        POSTGRES_USER: test
+        POSTGRES_PASSWORD: test
+        POSTGRES_DB: test
+    - name: redis:7-alpine
+      alias: redis
+  before_script:
+    - apk add --no-cache git
+    - sleep 5
+  script:
+    - go test -tags=integration -race ./test/integration/...
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+
+# Сборка бинарника
+build:
+  stage: build
+  image: golang:${GO_VERSION}-alpine
+  <<: *go_cache
+  variables:
+    GOPATH: "${CI_PROJECT_DIR}/.go"
+  before_script:
+    - apk add --no-cache git
+  script:
+    - CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o digimart cmd/api/main.go
+  artifacts:
+    paths:
+      - digimart
+    expire_in: 1 week
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+    - if: '$CI_COMMIT_TAG'
+
+# Сборка Docker образа
+docker:build:
+  stage: docker
+  image: docker:24.0.5
+  services:
+    - docker:24.0.5-dind
+  before_script:
+    - docker login -u "$CI_REGISTRY_USER" -p "$CI_REGISTRY_PASSWORD" $CI_REGISTRY
+  script:
+    - docker build -t "${DOCKER_IMAGE}:${DOCKER_TAG}" -t "${DOCKER_IMAGE}:latest" .
+    - docker push "${DOCKER_IMAGE}:${DOCKER_TAG}"
+    - docker push "${DOCKER_IMAGE}:latest"
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+    - if: '$CI_COMMIT_TAG'
+
+# Деплой на staging
+deploy:staging:
+  stage: deploy
+  image: bitnami/kubectl:latest
+  dependencies:
+    - docker:build
+  before_script:
+    - kubectl config use-context staging
+  script:
+    - kubectl set image deployment/digimart digimart=${DOCKER_IMAGE}:${DOCKER_TAG} -n digimart-staging
+    - kubectl rollout status deployment/digimart -n digimart-staging --timeout=300s
+  environment:
+    name: staging
+    url: https://staging.digimart.example.com
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+
+# Деплой на production
+deploy:production:
+  stage: deploy
+  image: bitnami/kubectl:latest
+  dependencies:
+    - docker:build
+  before_script:
+    - kubectl config use-context production
+  script:
+    - kubectl set image deployment/digimart digimart=${DOCKER_IMAGE}:${DOCKER_TAG} -n digimart-production
+    - kubectl rollout status deployment/digimart -n digimart-production --timeout=300s
+  environment:
+    name: production
+    url: https://digimart.example.com
+  when: manual
+  rules:
+    - if: '$CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/'
